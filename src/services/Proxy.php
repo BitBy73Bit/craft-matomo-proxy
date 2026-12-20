@@ -11,6 +11,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use Psr\Http\Message\ResponseInterface;
 use yii\base\Component;
+use yii\web\HeaderCollection;
 
 /**
  * Ports the tracking/serving logic of the official matomo-org/tracker-proxy
@@ -399,31 +400,12 @@ class Proxy extends Component
      */
     private function commonRequestOptions(Request $request, Settings $settings): array
     {
-        $headers = [];
-
-        $acceptLanguage = (string) $request->getHeaders()->get('Accept-Language', '');
-        $headers['Accept-Language'] = str_replace(["\n", "\t", "\r"], '', $acceptLanguage);
-
-        if ($request->getHeaders()->get('X-Do-Not-Track') === '1') {
-            $headers['X-Do-Not-Track'] = '1';
-        }
-
-        $dnt = $request->getHeaders()->get('DNT');
-        if ($dnt !== null && str_starts_with($dnt, '1')) {
-            $headers['DNT'] = '1';
-        }
-
-        $cookieHeader = (string) $request->getHeaders()->get('Cookie', '');
-        if ($cookieHeader !== '') {
-            $cookieHeader = $this->filterCookieHeader($cookieHeader, $settings->getCookieAllowlist());
-            if ($cookieHeader !== '') {
-                $headers['Cookie'] = $cookieHeader;
-            }
-        }
-
-        if ($settings->httpIpForwardHeader !== '') {
-            $headers[$settings->httpIpForwardHeader] = $this->getVisitIp($request);
-        }
+        $headers = $this->forwardedRequestHeaders(
+            $request->getHeaders(),
+            $settings->getCookieAllowlist(),
+            $settings->httpIpForwardHeader,
+            $settings->httpIpForwardHeader !== '' ? $this->getVisitIp($request) : '',
+        );
 
         return [
             'headers' => $headers,
@@ -431,6 +413,55 @@ class Proxy extends Component
             'connect_timeout' => $settings->timeout,
             'http_errors' => false,
         ];
+    }
+
+    /**
+     * The visitor's request headers to pass on to Matomo. The User-Agent must be the
+     * visitor's: without it Matomo detects the proxy's HTTP client (Guzzle) as the
+     * browser, and loses browser, OS and device for those visits.
+     *
+     * @param string[] $cookieAllowlist
+     * @return array<string, string>
+     */
+    public function forwardedRequestHeaders(HeaderCollection $incoming, array $cookieAllowlist, string $ipForwardHeader = '', string $visitIp = ''): array
+    {
+        $headers = [];
+
+        $acceptLanguage = (string) $incoming->get('Accept-Language', '');
+        $headers['Accept-Language'] = $this->stripHeaderControlChars($acceptLanguage);
+
+        $userAgent = $this->stripHeaderControlChars((string) $incoming->get('User-Agent', ''));
+        if ($userAgent !== '') {
+            $headers['User-Agent'] = $userAgent;
+        }
+
+        if ($incoming->get('X-Do-Not-Track') === '1') {
+            $headers['X-Do-Not-Track'] = '1';
+        }
+
+        $dnt = $incoming->get('DNT');
+        if ($dnt !== null && str_starts_with($dnt, '1')) {
+            $headers['DNT'] = '1';
+        }
+
+        $cookieHeader = (string) $incoming->get('Cookie', '');
+        if ($cookieHeader !== '') {
+            $cookieHeader = $this->filterCookieHeader($cookieHeader, $cookieAllowlist);
+            if ($cookieHeader !== '') {
+                $headers['Cookie'] = $cookieHeader;
+            }
+        }
+
+        if ($ipForwardHeader !== '') {
+            $headers[$ipForwardHeader] = $visitIp;
+        }
+
+        return $headers;
+    }
+
+    private function stripHeaderControlChars(string $value): string
+    {
+        return str_replace(["\n", "\t", "\r"], '', $value);
     }
 
     private function forwardResponseHeaders(Response $response, ResponseInterface $matomoResponse, Request $request): void

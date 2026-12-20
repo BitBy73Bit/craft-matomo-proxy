@@ -1,5 +1,9 @@
 # Release Notes for Matomo Tracker Proxy
 
+## Unreleased
+
+- Forward the visitor's `User-Agent` to Matomo. Without it, Matomo recorded the proxy's HTTP client (Guzzle) as the browser, and lost browser, OS and device detection for those visits (#2).
+
 ## 1.0.0
 
 - Initial release.
